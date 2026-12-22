@@ -505,9 +505,9 @@
   }
 
   // ---------- Settings ----------
-  // output: "html" (default, plain HTML table), "image" (grid picture) or "text" (plain list).
+  // output: "image" (default: one picture per block, sent as Jotform imagelinks metadata), "html" (plain table) or "text" (plain list).
   // perBlock: times per block (default 6).
-  var mode = 'html', perBlock = 6;
+  var mode = 'image', perBlock = 6;
   function readSettings() {
     var o, p;
     try { var q = new URLSearchParams(location.search); o = q.get('output'); p = q.get('perBlock'); } catch (e) {}
@@ -517,8 +517,8 @@
         p = JFCustomWidget.getWidgetSetting('perBlock') || p;
       }
     } catch (e) {}
-    o = String(o || 'html').toLowerCase();
-    mode = (o === 'text' || o === 'image') ? o : 'html';
+    o = String(o || 'image').toLowerCase();
+    mode = (o === 'text' || o === 'html') ? o : 'image';
     var tz;
     try { tz = new URLSearchParams(location.search).get('timezone'); } catch (e) {}
     try { if (window.JFCustomWidget && JFCustomWidget.getWidgetSetting) tz = JFCustomWidget.getWidgetSetting('timezone') || tz; } catch (e) {}
@@ -547,7 +547,8 @@
     while (text.length && ctx.measureText(text + '…').width > w) text = text.slice(0, -1);
     return text + '…';
   }
-  function drawBlocks() {
+  // onlyBlock: draw just that block (one image per block for the PDF). noEmbed: skip the hidden record data.
+  function drawBlocks(onlyBlock, noEmbed) {
     var cols = orderedCols().filter(function (c) {
       return filled(c.initials) || state.meds.some(function (m) { return filled(m.doses[c.id]); });
     });
@@ -560,9 +561,13 @@
     var W = 760, MED = 170, CW = (W - MED) / perBlock, HEAD = useUTC ? 58 : 42, ROW = 36, RCV = (useUTC && rcvMins !== null) ? 54 : 0, GAP = 22, TITLE = 30, LABEL = 22, S = 2;
     var F = '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif';
     var nBlocks = Math.max(1, Math.ceil(cols.length / perBlock));
+    var list = [];
+    if (onlyBlock == null) { for (var q = 0; q < nBlocks; q++) list.push(q); }
+    else if (onlyBlock < nBlocks) list.push(onlyBlock);
+    else return '';
     var gridH = HEAD + ROW * meds.length + ROW + RCV;
     var blockH = LABEL + gridH;
-    var H = TITLE + nBlocks * blockH + (nBlocks - 1) * GAP + 2;
+    var H = TITLE + list.length * blockH + (list.length - 1) * GAP + 2;
 
     var cv = document.createElement('canvas');
     cv.width = W * S; cv.height = Math.ceil(H * S);
@@ -579,8 +584,9 @@
       x.fillStyle = '#000';
     }
 
-    for (var b = 0; b < nBlocks; b++) {
-      var y0 = TITLE + b * (blockH + GAP), top = y0 + LABEL;
+    for (var pos = 0; pos < list.length; pos++) {
+      var b = list[pos];
+      var y0 = TITLE + pos * (blockH + GAP), top = y0 + LABEL;
       var slice = cols.slice(b * perBlock, (b + 1) * perBlock);
       var first = b * perBlock + 1, last = first + Math.max(slice.length, 1) - 1;
 
@@ -667,7 +673,44 @@
       x.stroke();
     }
     // The record's text is tucked inside the PNG so drafts and edited submissions can reload the grid.
-    return embedData(cv.toDataURL('image/png'), serialize());
+    return noEmbed ? cv.toDataURL('image/png') : embedData(cv.toDataURL('image/png'), serialize());
+  }
+  function blockCount() {
+    var n = orderedCols().filter(function (c) {
+      return filled(c.initials) || state.meds.some(function (m) { return filled(m.doses[c.id]); });
+    }).length;
+    return Math.max(1, Math.ceil(n / perBlock));
+  }
+
+  // ---------- Images for the PDF: Jotform's "imagelinks" widget metadata, one image per block ----------
+  // Each block is its own image, so a PDF page break can only fall between blocks.
+  // The first image also carries the record's data, so drafts and edited submissions reopen.
+  function imageOutput() {
+    if (!drawBlocks(0, true)) return serialize(); // nothing charted yet: keep the time zones for drafts
+    var n = blockCount(), items = [];
+    for (var b = 0; b < n; b++) {
+      var url = drawBlocks(b, true);
+      if (!url) continue;
+      if (b === 0) url = embedData(url, serialize());
+      var first = b * perBlock + 1;
+      items.push({ name: 'MAR_times_' + first + '-' + (first + perBlock - 1) + '.png', base64: url });
+    }
+    if (!items.length) return '';
+    try {
+      if (window.JFCustomWidgetUtils && JFCustomWidgetUtils.buildMetadata) return JFCustomWidgetUtils.buildMetadata('imagelinks', items);
+    } catch (e) {}
+    return JSON.stringify({ widget_metadata: { type: 'imagelinks', value: items } });
+  }
+  function readMetadata(v) {
+    try {
+      if (window.JFCustomWidgetUtils && JFCustomWidgetUtils.hasMetadata && JFCustomWidgetUtils.hasMetadata(v)) return JFCustomWidgetUtils.extractMetadata(v);
+    } catch (e) {}
+    try { var o = JSON.parse(v); if (o && o.widget_metadata && o.widget_metadata.value) return o.widget_metadata.value; } catch (e) {}
+    return null;
+  }
+  function jotformOrigin() {
+    try { if (document.referrer) return new URL(document.referrer).origin; } catch (e) {}
+    return 'https://www.jotform.com';
   }
 
   // ---------- Record data stored inside the PNG (tEXt chunk "mar-data") ----------
@@ -732,9 +775,24 @@
     }
     return null;
   }
-  // Reload a saved value: plain text, an HTML table, an image data URL, or an image link Jotform made from it.
+  // Reload a saved value: plain text, an image data URL, or an image link Jotform made from it.
   function restore(v) {
     if (!v || typeof v !== 'string') return Promise.resolve(false);
+    var items = readMetadata(v);
+    if (items && items.length) {
+      var it = items[0] || {};
+      if (it.base64) {
+        try { var t0 = extractData(b64ToBytes(String(it.base64).split(',')[1])); return Promise.resolve(t0 ? parse(t0) : false); }
+        catch (e) { return Promise.resolve(false); }
+      }
+      if (it.url) {
+        var u = /^https?:/i.test(it.url) ? it.url : jotformOrigin() + it.url;
+        return fetch(u, { credentials: 'include' }).then(function (r) { return r.arrayBuffer(); })
+          .then(function (buf) { var t1 = extractData(new Uint8Array(buf)); return t1 ? parse(t1) : false; })
+          .catch(function () { return false; });
+      }
+      return Promise.resolve(false);
+    }
     if (/^data:image\/png/i.test(v)) {
       try { var t = extractData(b64ToBytes(v.split(',')[1])); return Promise.resolve(t ? parse(t) : false); }
       catch (e) { return Promise.resolve(false); }
@@ -801,7 +859,7 @@
     return out + data; // hidden record data so drafts and edited submissions reopen
   }
 
-  function outputValue() { return mode === 'image' ? drawBlocks() : mode === 'html' ? htmlTable() : serialize(); }
+  function outputValue() { return mode === 'image' ? imageOutput() : mode === 'html' ? htmlTable() : serialize(); }
 
   // ---------- Preview ----------
   var previewEl = document.getElementById('preview');
@@ -920,7 +978,7 @@
       restore(v).then(function (ok) {
         render();
         refreshPreview();
-        if (!ok && v && /^(data:image|https?:)/i.test(v)) {
+        if (!ok && v && (/^(data:image|https?:)/i.test(v) || readMetadata(v))) {
           statusEl.textContent = 'The saved record could not be reloaded here. The submitted copy is unchanged.';
           statusEl.className = 'status bad';
         }
