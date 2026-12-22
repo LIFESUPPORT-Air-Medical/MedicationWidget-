@@ -244,8 +244,7 @@
       el('span', { 'class': 'clock' })] : [];
     var alone = document.getElementById('zonesAlone');
     alone.textContent = '';
-    alone.classList.toggle('off', !state.none);
-    if (state.none) zoneBits.forEach(function (z) { alone.appendChild(z); });
+    alone.classList.add('off'); // no time zones needed when no medication was given
     document.getElementById('work').classList.toggle('off', state.none);
     ['addMed', 'addTime', 'sortTimes'].forEach(function (id) { document.getElementById(id).classList.toggle('off', state.none); });
     noneBox.checked = state.none;
@@ -473,7 +472,7 @@
     });
 
     // Both time zones are always required, even if no doses are charted.
-    var zoneMiss = useUTC && !zoneSet, rcvMiss = useUTC && rcvMins === null;
+    var zoneMiss = useUTC && !zoneSet && !state.none, rcvMiss = useUTC && rcvMins === null && !state.none;
     var zs = root.querySelector('.tz-record'), rs = root.querySelector('.tz-rcv');
     if (zs) zs.classList.toggle('missing', zoneMiss);
     if (rs) rs.classList.toggle('missing', rcvMiss);
@@ -513,10 +512,7 @@
   function serialize() {
     var lines = [];
     if (state.none) {
-      lines.push('No medication given.');
-      if (useUTC && rcvMins !== null) lines.unshift('Receiving time zone: ' + offsetLabel(rcvMins));
-      if (useUTC && zoneSet) lines.unshift('Time zone: ' + zoneName());
-      return lines.join('\n');
+      return 'No medication given.';
     }
     var named = state.meds.filter(function (m) { return filled(m.name); })
       .map(function (m) { var o = medOrder(m); return m.name.trim() + (o ? ' — ' + o : ''); });
@@ -716,7 +712,7 @@
   }
   // "No medication given": the same grid frame and labels, with one row stating it.
   function drawNone() {
-    var W = 760, MED = 170, HEAD = useUTC ? 58 : 42, ROW = 44, TITLE = 30, LABEL = 22, S = 2;
+    var W = 760, MED = 170, HEAD = 42, ROW = 44, TITLE = 30, LABEL = 22, S = 2;
     var F = '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif';
     var top = TITLE + LABEL, gridH = HEAD + ROW, H = top + gridH + 2;
     var cv = document.createElement('canvas');
@@ -725,23 +721,12 @@
     x.scale(S, S);
     x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
     x.textBaseline = 'middle';
-    var title = 'Medication Administration Record' + (useUTC && zoneSet ? ' (times ' + zoneName() + ')' : '');
+    var title = 'Medication Administration Record';
     x.fillStyle = '#000'; x.font = '600 16px ' + F;
     x.fillText(title, 0, TITLE / 2 - 2);
-    if (useUTC && rcvMins !== null) {
-      var tw = x.measureText(title).width;
-      x.font = '12px ' + F; x.fillStyle = '#1b5e7a';
-      x.fillText('Receiving facility time zone: ' + offsetLabel(rcvMins), Math.min(tw + 14, W - 270), TITLE / 2 - 1);
-    }
     x.fillStyle = '#e9eef2'; x.fillRect(0, top, W, HEAD);
     x.fillStyle = '#000';
-    if (useUTC && zoneSet) {
-      x.font = '600 13px ' + F; x.fillText('Medication', 6, top + 13);
-      x.font = '11px ' + F; x.fillStyle = '#444';
-      x.fillText('Time given in sending', 6, top + 31);
-      x.fillText('time zone: ' + zoneName(), 6, top + 45);
-      x.fillStyle = '#000';
-    } else { x.font = '600 13px ' + F; x.fillText('Medication', 6, top + HEAD / 2); }
+    x.font = '600 13px ' + F; x.fillText('Medication', 6, top + HEAD / 2);
     x.font = '12px ' + F; x.fillStyle = '#444';
     x.fillText('No administration times recorded', MED + 8, top + HEAD / 2);
     x.fillStyle = '#000'; x.font = '600 14px ' + F;
